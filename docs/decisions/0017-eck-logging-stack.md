@@ -2,7 +2,7 @@
 title: ECK-managed logging stack
 requirement: Issue #59 — centralize logs with an ECK-managed ELK stack
 status: proposed
-last_updated: 2026-11-14
+last_updated: 2026-11-29
 ---
 
 # ECK-Managed Logging Stack
@@ -209,6 +209,17 @@ it in a Pod that already holds every log it could read.
   with hostPath mounts, so this widens its footprint to the node holding the
   database Pods. That is a deliberate trade for complete log collection; the
   first kind-learn deploy had silently skipped that node.
+  It also exposes more data: the CNPG PostgreSQL and Redis server logs from
+  `learn-worker3` are now indexed and readable in Kibana by any `elastic`
+  login for the ILM window (about 4 days). With PostgreSQL defaults, these
+  logs include the statement text of failing queries, connection errors and
+  authentication-failure lines (every connection too, if `log_connections`
+  is turned on). `scripts/rotate-data-credentials.sh`
+  (`pg_set_password`, lines 321-336) sets `log_statement = 'none'`,
+  `log_min_error_statement = 'panic'` and `log_min_duration_statement = -1`
+  for its own session, so `ALTER ROLE ... PASSWORD` stays out of them; any
+  change to PostgreSQL logging parameters, or to that script, must keep
+  this in mind.
   `validate-logging.sh` now requires a Ready Filebeat Pod on every Ready
   node. Details: the
   [Filebeat toleration record](../devlog/2026-11-29-filebeat-database-toleration.md).
