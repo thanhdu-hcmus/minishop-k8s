@@ -432,7 +432,14 @@ k -n "$LOGGING_NAMESPACE" delete pod -l "beat.k8s.elastic.co/name=$LOGGING_BEAT_
   --field-selector "spec.nodeName=$DB_NODE" --wait=true >/dev/null
 logging_wait_health beat "$LOGGING_BEAT_NAME" 120 green >/dev/null ||
   die "Filebeat is not green after its Pod left $DB_NODE"
-pass "Beat green ($(logging_resource_field beat "$LOGGING_BEAT_NAME" '{.status.availableNodes}') of $(logging_resource_field beat "$LOGGING_BEAT_NAME" '{.status.expectedNodes}') expected nodes) with no Filebeat Pod on $DB_NODE"
+# The blind spot itself: with the node left out, the Beat counts 2 of 2.
+fb_available=$(logging_resource_field beat "$LOGGING_BEAT_NAME" '{.status.availableNodes}') ||
+  die "could not read the Beat's availableNodes"
+fb_expected_nodes=$(logging_resource_field beat "$LOGGING_BEAT_NAME" '{.status.expectedNodes}') ||
+  die "could not read the Beat's expectedNodes"
+[[ "$fb_available" == 2 && "$fb_expected_nodes" == 2 ]] ||
+  die "Beat reports ${fb_available:-?} of ${fb_expected_nodes:-?} expected nodes with $DB_NODE blocked, not 2 of 2"
+pass "Beat green ($fb_available of $fb_expected_nodes expected nodes) with no Filebeat Pod on $DB_NODE"
 printf 'Running validate-logging-uncovered (must fail)\n'
 if bash "$SCRIPT_DIR/validate-logging.sh" "${target[@]}" >"$logs/validate-logging-uncovered" 2>&1; then
   show_log "$logs/validate-logging-uncovered"
