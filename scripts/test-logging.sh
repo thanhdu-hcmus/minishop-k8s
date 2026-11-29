@@ -3,7 +3,10 @@
 # Test the ECK logging stack (Issue #59, ADR 0017) end to end on a throwaway
 # kind cluster: a control plane and two workers from the node image that
 # cluster/kind-config.yaml pins, so it runs kind-learn's Kubernetes version
-# and kindnet (with its NetworkPolicy controller). The cluster has its own
+# and kindnet (with its NetworkPolicy controller). The second worker is
+# tainted and labelled like kind-learn's learn-worker3 (dedicated=database:
+# NoSchedule, workload-type=database) before anything is deployed, so the
+# stack runs on the first worker only. The cluster has its own
 # name and its own kubeconfig in a private scratch directory; kind-learn and
 # ./.kube/config are never used. The cluster is deleted on exit.
 #
@@ -18,6 +21,13 @@
 #         Elasticsearch; Pods outside the stack cannot reach Elasticsearch or
 #         Kibana; the stack Pods cannot open other connections; Kibana answers
 #         through kubectl port-forward;
+#       - checks a Ready Filebeat Pod runs on the database-tainted worker
+#         and its logs reach Elasticsearch, and that no Elasticsearch or
+#         Kibana Pod runs there (Issue #61);
+#       - adds a second taint Filebeat does not tolerate to that worker and
+#         deletes its Filebeat Pod, so the Beat is green with one node fewer,
+#         and checks validate-logging.sh fails naming the worker; then
+#         removes the taint and waits for the Pod to return;
 #       - checks Filebeat's RBAC (no Secret access) and that it logs no
 #         permission errors;
 #       - records CPU and memory per Pod from the kubelet summary API;
@@ -60,6 +70,11 @@ readonly CONTEXT="kind-$CLUSTER"
 readonly LIVE_NODE=learn-control-plane
 readonly MIN_AVAILABLE_MIB=6144
 readonly FORWARD_PORT=15601
+# Tainted like kind-learn's learn-worker3 (Issue #61).
+readonly DB_NODE="$CLUSTER-worker2"
+readonly DB_TAINT="$LOGGING_DATABASE_TAINT_KEY=$LOGGING_DATABASE_TAINT_VALUE:$LOGGING_DATABASE_TAINT_EFFECT"
+# A taint Filebeat does not tolerate, for the uncovered-node check.
+readonly BLOCK_TAINT=minishop-test/no-filebeat=true:NoSchedule
 
 logging_require_commands docker kind kubectl curl python3 sha256sum
 available_mib=$(awk '$1 == "MemAvailable:" { print int($2 / 1024) }' /proc/meminfo)
@@ -188,6 +203,9 @@ for attempt in {1..12}; do
   sleep 5
 done
 pass "kindnet $(k -n kube-system get daemonset kindnet -o 'jsonpath={.spec.template.spec.containers[0].image}') enforces NetworkPolicy on all three nodes"
+k taint node "$DB_NODE" "$DB_TAINT" >/dev/null
+k label node "$DB_NODE" workload-type=database >/dev/null
+pass "$DB_NODE tainted $DB_TAINT and labelled workload-type=database, like learn-worker3"
 
 # --- Stand-in MiniShop Pods ---------------------------------------------------------
 # node_pod NAME LABELS-YAML SCRIPT: a Pod from the backend image running SCRIPT.
@@ -264,6 +282,8 @@ kb_pod=$(k -n "$LOGGING_NAMESPACE" get pods -l "kibana.k8s.elastic.co/name=$LOGG
 fb_pods=$(k -n "$LOGGING_NAMESPACE" get pods -l "beat.k8s.elastic.co/name=$LOGGING_BEAT_NAME" -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}')
 fb_pod=${fb_pods%%$'\n'*}
 [[ "$(wc -l <<<"$fb_pods")" -eq 3 ]] || die "expected 3 Filebeat Pods (control plane and two workers)"
+grep -qF 'Filebeat green (3/3 nodes)' "$logs/validate-logging" ||
+  die "validate-logging.sh did not report Filebeat on 3/3 nodes"
 pod_ip() { k -n "$1" get pod "$2" -o 'jsonpath={.status.podIP}'; }
 es_ip=$(pod_ip "$LOGGING_NAMESPACE" "$es_pod")
 kb_ip=$(pod_ip "$LOGGING_NAMESPACE" "$kb_pod")
@@ -280,6 +300,32 @@ for pod in "$es_pod" "$kb_pod"; do
   [[ "${docs:-0}" -ge 1 ]] || die "no log documents from $pod"
   pass "$pod logs are collected ($docs documents)"
 done
+
+# --- The database-tainted worker (Issue #61) -------------------------------------------
+# db_filebeat: "POD READY-STATUS" for each Filebeat Pod on DB_NODE.
+db_filebeat() {
+  k -n "$LOGGING_NAMESPACE" get pods -l "beat.k8s.elastic.co/name=$LOGGING_BEAT_NAME" \
+    --field-selector "spec.nodeName=$DB_NODE" \
+    -o 'jsonpath={range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}'
+}
+db_fb=$(db_filebeat)
+[[ "$db_fb" =~ ^[a-z0-9-]+\ True$ ]] || die "no single Ready Filebeat Pod on $DB_NODE: ${db_fb:-none}"
+pass "Filebeat Pod ${db_fb% *} is Ready on $DB_NODE"
+others=$(k -n "$LOGGING_NAMESPACE" get pods --field-selector "spec.nodeName=$DB_NODE" \
+  -l '!beat.k8s.elastic.co/name' -o name)
+[[ -z "$others" ]] || die "logging Pods other than Filebeat run on $DB_NODE: $others"
+pass "no Elasticsearch or Kibana Pod on $DB_NODE (the taint holds)"
+db_docs=0
+for _ in {1..12}; do
+  db_docs=$(logging_es_api POST '/filebeat-*/_count?filter_path=count' \
+    <<<"{\"query\":{\"term\":{\"kubernetes.node.name\":\"$DB_NODE\"}}}") || db_docs=""
+  db_docs=${db_docs#*\"count\":}
+  db_docs=${db_docs%%[!0-9]*}
+  [[ "${db_docs:-0}" -ge 1 ]] && break
+  sleep 5
+done
+[[ "${db_docs:-0}" -ge 1 ]] || die "no log documents from Pods on $DB_NODE"
+pass "logs from Pods on $DB_NODE are collected ($db_docs documents)"
 
 # --- NetworkPolicy paths -------------------------------------------------------------
 # node_probe POD HOST PORT (webapp Pods): OPEN, TIMEOUT or REFUSED.
@@ -377,7 +423,40 @@ for path in paths:
 print(f"  usage total: {total_mem / 2**20:.0f} MiB, {total_cpu / 1e6:.0f}m CPU")
 PY
 
+# --- A node without Filebeat fails validation (Issue #61) ------------------------------
+# Reproduce kind-learn's gap: a taint Filebeat does not tolerate keeps its Pod
+# off the node, the DaemonSet then expects one node fewer, and the Beat is
+# green. validate-logging.sh must still fail and name the node.
+k taint node "$DB_NODE" "$BLOCK_TAINT" >/dev/null
+k -n "$LOGGING_NAMESPACE" delete pod -l "beat.k8s.elastic.co/name=$LOGGING_BEAT_NAME" \
+  --field-selector "spec.nodeName=$DB_NODE" --wait=true >/dev/null
+logging_wait_health beat "$LOGGING_BEAT_NAME" 120 green >/dev/null ||
+  die "Filebeat is not green after its Pod left $DB_NODE"
+pass "Beat green ($(logging_resource_field beat "$LOGGING_BEAT_NAME" '{.status.availableNodes}') of $(logging_resource_field beat "$LOGGING_BEAT_NAME" '{.status.expectedNodes}') expected nodes) with no Filebeat Pod on $DB_NODE"
+printf 'Running validate-logging-uncovered (must fail)\n'
+if bash "$SCRIPT_DIR/validate-logging.sh" "${target[@]}" >"$logs/validate-logging-uncovered" 2>&1; then
+  show_log "$logs/validate-logging-uncovered"
+  die "validate-logging.sh passed with no Filebeat Pod on $DB_NODE"
+fi
+if ! grep -qF "missing: $DB_NODE (no Filebeat Pod)" "$logs/validate-logging-uncovered" ||
+  ! grep -qF 'Filebeat runs on 2 of 3 Ready nodes' "$logs/validate-logging-uncovered"; then
+  show_log "$logs/validate-logging-uncovered"
+  die "validate-logging.sh failed without naming $DB_NODE"
+fi
+pass "validate-logging.sh fails: Filebeat runs on 2 of 3 Ready nodes, missing $DB_NODE (no Filebeat Pod)"
+k taint node "$DB_NODE" "${BLOCK_TAINT}-" >/dev/null
+for attempt in {1..36}; do
+  db_fb=$(db_filebeat)
+  [[ "$db_fb" =~ ^[a-z0-9-]+\ True$ ]] && break
+  ((attempt < 36)) || die "Filebeat did not return to $DB_NODE within 180s of removing $BLOCK_TAINT"
+  sleep 5
+done
+pass "Filebeat Pod ${db_fb% *} is Ready on $DB_NODE again after the extra taint was removed"
+
 # --- Idempotency and restart -----------------------------------------------------------
+# The Pod list changed above.
+fb_pods=$(k -n "$LOGGING_NAMESPACE" get pods -l "beat.k8s.elastic.co/name=$LOGGING_BEAT_NAME" -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}')
+fb_pod=${fb_pods%%$'\n'*}
 k -n "$LOGGING_NAMESPACE" delete pod "$fb_pod" --wait=true >/dev/null
 run_step deploy-logging-rerun bash "$SCRIPT_DIR/deploy-logging.sh" "${target[@]}"
 run_step validate-logging-rerun bash "$SCRIPT_DIR/validate-logging.sh" "${target[@]}"
