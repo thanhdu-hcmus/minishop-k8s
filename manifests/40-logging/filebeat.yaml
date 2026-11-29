@@ -112,10 +112,18 @@ spec:
         automountServiceAccountToken: true
         terminationGracePeriodSeconds: 30
         # Collect the control-plane node's containers too (ingress-nginx,
-        # API server).
+        # API server), and the database-dedicated node's (learn-worker3:
+        # CNPG, Redis), which carries dedicated=database:NoSchedule (Issue
+        # #61). Exact matches only: this root DaemonSet with hostPath mounts
+        # reaches a new dedicated node only by a deliberate change here and
+        # in scripts/validate-logging-manifests.sh.
         tolerations:
           - key: node-role.kubernetes.io/control-plane
             operator: Exists
+            effect: NoSchedule
+          - key: dedicated
+            operator: Equal
+            value: database
             effect: NoSchedule
         containers:
           - name: filebeat
