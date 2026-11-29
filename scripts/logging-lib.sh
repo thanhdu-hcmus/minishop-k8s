@@ -46,6 +46,13 @@ readonly LOGGING_ES_HOST="${LOGGING_ES_NAME}-es-http.${LOGGING_NAMESPACE}.svc"
 # Filebeat's API-server egress ipBlock in networkpolicy.yaml: the kind Docker
 # network (`docker network inspect kind`, 172.18.0.0/16 on 2026-11-14).
 readonly LOGGING_API_CIDR=172.18.0.0/16
+# The taint on kind-learn's database-dedicated node (learn-worker3, label
+# workload-type=database; set on the cluster, not in cluster/kind-config.yaml).
+# Filebeat tolerates exactly this (Issue #61); validate-logging-manifests.sh
+# checks the manifest and test-logging.sh taints a test worker with it.
+readonly LOGGING_DATABASE_TAINT_KEY=dedicated
+readonly LOGGING_DATABASE_TAINT_VALUE=database
+readonly LOGGING_DATABASE_TAINT_EFFECT=NoSchedule
 
 # Target cluster. Scripts accept --context and --kubeconfig to change these;
 # the defaults are the repository's kind-learn settings (AGENTS.md).
