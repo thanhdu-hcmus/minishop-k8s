@@ -502,10 +502,12 @@ Filebeat on 3 of 4 nodes and `validate-logging.sh` fails naming
 
 **Memory budget.** Measured on the throwaway cluster (run 7): Elasticsearch
 1608 MiB, Kibana 946 MiB, Filebeat 49-76 MiB per Pod, operator 37 MiB.
-Requests add about 1000m CPU and 4.2Gi memory; limits add about 5.7Gi. Measured on
-kind-learn on 2026-11-29 after the first deploy (Filebeat on 3 of 4 nodes):
-Elasticsearch 1583 MiB, Kibana 930 MiB, Filebeat 49-60 MiB per Pod, operator
-42 MiB; WSL `available` memory went from 11.6 to 9.2 GiB.
+Requests add about 1000m CPU and 4.2Gi memory; limits add about 5.7Gi.
+Measured on kind-learn on 2026-11-29 after the first deploy (Filebeat on 3
+of 4 nodes): Elasticsearch 1583 MiB, Kibana 930 MiB, Filebeat 49-60 MiB per
+Pod, operator 42 MiB; WSL `available` memory went from 11872 to 9185 MiB.
+Source and per-node figures: the
+[deploy record](./devlog/2026-11-14-elk-logging.md#deployed-on-kind-learn-2026-11-29).
 
 **Teardown.** This deletes every stored log; MiniShop namespaces are not
 touched:
