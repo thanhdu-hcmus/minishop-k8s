@@ -5,7 +5,7 @@ status: implemented
 last_updated: 2026-11-29
 date: 2026-11-29
 issue: "#61"
-pr: "not recorded"
+pr: "#62"
 tier: T2
 reconstructed: false
 source: "Recorded during implementation"
@@ -120,8 +120,9 @@ has no Filebeat Pod. The PR changes nothing in kind-learn; re-running
     2873 MiB and 130m CPU.
 
 ## Decisions
-- No new ADR: this applies ADR 0017's Filebeat design to one more node. The
-  dated ADR 0017 note is left to doc-writer.
+- No new ADR: this applies ADR 0017's Filebeat design to one more node. A dated
+  Issue #61 note in [ADR 0017](../decisions/0017-eck-logging-stack.md)
+  records the wider Filebeat footprint.
 - Expect every Ready node, not only the nodes Filebeat tolerates (see
   Problems).
 
