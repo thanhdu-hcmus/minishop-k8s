@@ -407,9 +407,10 @@ one-node Elasticsearch 9.4.9, Kibana 9.4.9, and a Filebeat 9.4.9 DaemonSet in
 namespace `logging`. The ECK 3.2.0 operator runs in `elastic-system`.
 Prometheus and Grafana remain the metrics and alerting stack; Elasticsearch
 holds logs only ([ADR 0017](./decisions/0017-eck-logging-stack.md),
-[ADR 0007](./decisions/0007-platform-observability.md)). As of 2026-11-14 the
-stack is **not deployed on kind-learn**; it was verified on a throwaway
-cluster only.
+[ADR 0007](./decisions/0007-platform-observability.md)). The stack was
+deployed on kind-learn on 2026-11-29, after verification on a throwaway
+cluster. That first deploy ran Filebeat on 3 of 4 nodes (Issue #61; see
+below).
 
 **Prerequisites.** The ECK CRDs, the operator's cluster-wide RBAC, Filebeat's
 ClusterRole, and Filebeat running as root with hostPath mounts all need the
@@ -486,10 +487,27 @@ size; the ILM delete phase is the bound.
 **Validate** at any time with `bash scripts/validate-logging.sh`
 (`--timeout SECONDS`, default 180, for the test line).
 
+**Filebeat runs on every node.** It tolerates the control-plane taint and,
+since Issue #61, `dedicated=database:NoSchedule` on `learn-worker3`, so the
+CNPG and Redis Pods' logs are collected too. Both tolerations are exact
+matches, not a blanket `operator: Exists`. `validate-logging.sh` fails unless
+every Ready node has a Ready Filebeat Pod. On kind-learn its first PASS line
+ends `Filebeat green (4/4 nodes)`; on failure it names each node without
+one. The Beat's own `green` health is not enough: it counts only the nodes
+whose taints Filebeat tolerates. If you taint a node, add a matching
+toleration (see [troubleshooting](./troubleshooting.md)) or validation fails.
+Until the owner re-runs `deploy-logging.sh` with this change, kind-learn runs
+Filebeat on 3 of 4 nodes and `validate-logging.sh` fails naming
+`learn-worker3`.
+
 **Memory budget.** Measured on the throwaway cluster (run 7): Elasticsearch
 1608 MiB, Kibana 946 MiB, Filebeat 49-76 MiB per Pod, operator 37 MiB.
-Requests add about 1000m CPU and 4.2Gi memory; limits add about 5.7Gi. Real
-numbers on kind-learn are not recorded yet.
+Requests add about 1000m CPU and 4.2Gi memory; limits add about 5.7Gi.
+Measured on kind-learn on 2026-11-29 after the first deploy (Filebeat on 3
+of 4 nodes): Elasticsearch 1583 MiB, Kibana 930 MiB, Filebeat 49-60 MiB per
+Pod, operator 42 MiB; WSL `available` memory went from 11872 to 9185 MiB.
+Source and per-node figures: the
+[deploy record](./devlog/2026-11-14-elk-logging.md#deployed-on-kind-learn-2026-11-29).
 
 **Teardown.** This deletes every stored log; MiniShop namespaces are not
 touched:

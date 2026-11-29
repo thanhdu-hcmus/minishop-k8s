@@ -2,6 +2,8 @@
 #
 # Validate the logging stack end to end (Issue #59, ADR 0017):
 #   - Elasticsearch is green or yellow, Kibana and Filebeat are green;
+#   - every Ready node runs a Ready Filebeat Pod (Issue #61), waiting up to
+#     60s; the nodes without one are named on failure;
 #   - ILM policy minishop-logs exists with its 3d delete phase;
 #   - a unique pino-style test line written to a MiniShop backend Pod's log
 #     becomes searchable in Elasticsearch, with Kubernetes metadata and its
@@ -53,10 +55,45 @@ readonly APP_NAMESPACE=webapp
 readonly BACKEND_SELECTOR=app.kubernetes.io/component=minishop-backend
 readonly BACKEND_CONTAINER=backend
 readonly PROBE_NAME=minishop-log-probe
+readonly FILEBEAT_NODES_TIMEOUT=60
 
 logging_require_commands kubectl
 logging_require_context
 pass() { printf 'PASS: %s\n' "$*"; }
+
+# filebeat_coverage: from the nodes and the Filebeat Pods, set fb_expected
+# (Ready nodes), fb_covered (Ready nodes with a Ready Filebeat Pod),
+# fb_missing ("NODE (reason)" for the others) and fb_skipped (NotReady nodes).
+filebeat_coverage() {
+  local nodes pods node pod ready
+  local -A pod_on=() ready_on=()
+  nodes=$(logging_kubectl get nodes -o \
+    'jsonpath={range .items[*]}{.metadata.name}{","}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}') ||
+    return 1
+  pods=$(logging_kubectl -n "$LOGGING_NAMESPACE" get pods -l "beat.k8s.elastic.co/name=$LOGGING_BEAT_NAME" -o \
+    'jsonpath={range .items[*]}{.spec.nodeName}{","}{.metadata.name}{","}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}') ||
+    return 1
+  while IFS=, read -r node pod ready; do
+    [[ -n "$node" ]] || continue # not scheduled to a node yet
+    pod_on[$node]=$pod
+    if [[ "$ready" == True ]]; then ready_on[$node]=$pod; fi
+  done <<<"$pods"
+  fb_expected=0 fb_covered=0 fb_missing=() fb_skipped=()
+  while IFS=, read -r node ready; do
+    [[ -n "$node" ]] || continue
+    if [[ "$ready" != True ]]; then
+      fb_skipped+=("$node")
+    elif [[ -n "${ready_on[$node]:-}" ]]; then
+      fb_expected=$((fb_expected + 1)) fb_covered=$((fb_covered + 1))
+    elif [[ -n "${pod_on[$node]:-}" ]]; then
+      fb_expected=$((fb_expected + 1))
+      fb_missing+=("$node (Filebeat Pod ${pod_on[$node]} not Ready)")
+    else
+      fb_expected=$((fb_expected + 1))
+      fb_missing+=("$node (no Filebeat Pod)")
+    fi
+  done <<<"$nodes"
+}
 
 # --- Stack health ---------------------------------------------------------------
 logging_wait_health elasticsearch "$LOGGING_ES_NAME" 30 'green|yellow' >/dev/null ||
@@ -65,7 +102,37 @@ logging_wait_health kibana "$LOGGING_KIBANA_NAME" 30 green >/dev/null ||
   die "Kibana $LOGGING_KIBANA_NAME is not green"
 logging_wait_health beat "$LOGGING_BEAT_NAME" 30 green >/dev/null ||
   die "Filebeat $LOGGING_BEAT_NAME is not green"
-pass "Elasticsearch $(logging_resource_field elasticsearch "$LOGGING_ES_NAME" '{.status.health}'), Kibana green, Filebeat green ($(logging_resource_field beat "$LOGGING_BEAT_NAME" '{.status.availableNodes}') nodes)"
+
+# The Beat's health and availableNodes count only the nodes the DaemonSet
+# targets, which leaves out a node whose taint Filebeat does not tolerate: a
+# node with no Filebeat Pod still looks green (Issue #61). So every Ready node
+# must have a Ready Filebeat Pod. Expecting only the nodes whose taints
+# Filebeat tolerates would repeat that blind spot. A node Filebeat should
+# skip on purpose needs a change here.
+fb_deadline=$((SECONDS + FILEBEAT_NODES_TIMEOUT))
+while :; do
+  filebeat_coverage || die "could not list the nodes or the Filebeat Pods"
+  available=$(logging_resource_field beat "$LOGGING_BEAT_NAME" '{.status.availableNodes}') || available=""
+  [[ "$available" =~ ^[0-9]+$ ]] || available=0
+  if ((fb_expected > 0 && fb_covered == fb_expected && available >= fb_expected)); then
+    break
+  fi
+  if ((SECONDS >= fb_deadline)); then
+    ((fb_expected > 0)) || die "no Ready node found"
+    printf 'Filebeat runs on %s of %s Ready nodes after %ss (Beat availableNodes %s).\n' \
+      "$fb_covered" "$fb_expected" "$FILEBEAT_NODES_TIMEOUT" "$available" >&2
+    if ((${#fb_missing[@]} > 0)); then
+      printf '  %s\n' "${fb_missing[@]}" >&2
+    fi
+    printf '%s\n' 'Compare the node taints (kubectl describe node NAME) with the tolerations in manifests/40-logging/filebeat.yaml.' >&2
+    die "Filebeat $LOGGING_BEAT_NAME is not available on every Ready node; missing: ${fb_missing[*]:-none named, Beat status lags}"
+  fi
+  sleep 5
+done
+if ((${#fb_skipped[@]} > 0)); then
+  printf 'Note: NotReady nodes not checked for Filebeat: %s\n' "${fb_skipped[*]}" >&2
+fi
+pass "Elasticsearch $(logging_resource_field elasticsearch "$LOGGING_ES_NAME" '{.status.health}'), Kibana green, Filebeat green ($fb_covered/$fb_expected nodes)"
 
 policy=$(logging_es_api GET "/_ilm/policy/$LOGGING_ILM_POLICY?filter_path=*.policy.phases.delete.min_age" </dev/null) ||
   die "ILM policy $LOGGING_ILM_POLICY is missing; re-run scripts/deploy-logging.sh"

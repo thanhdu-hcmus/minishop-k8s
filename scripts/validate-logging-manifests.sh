@@ -12,8 +12,12 @@
 #     and its settings are checked.
 #   - Policy checks: one Elastic Stack version everywhere, every image pinned
 #     by digest, CPU and memory requests and limits on every container, the
-#     ILM policy deletes after 3d, Filebeat links to that policy, and
-#     Filebeat's API-server egress is TCP 6443 to LOGGING_API_CIDR only.
+#     ILM policy deletes after 3d, Filebeat links to that policy,
+#     Filebeat's API-server egress is TCP 6443 to LOGGING_API_CIDR only, and
+#     Filebeat's tolerations are exactly the control-plane taint and the
+#     database taint (key, Equal, value, effect), never a blanket Exists, and
+#     Elasticsearch and Kibana tolerate neither the database taint's key nor
+#     every taint, so they stay off the database node.
 #
 # Usage:
 #   bash scripts/validate-logging-manifests.sh
@@ -123,7 +127,8 @@ if images != [image]:
 print(f"Patched operator.yaml: namespaces {wanted}, image pinned by digest.")
 PY
 
-python3 -I - "$LOGGING_MANIFESTS" "$LOGGING_ILM_POLICY" "$LOGGING_API_CIDR" <<'PY'
+python3 -I - "$LOGGING_MANIFESTS" "$LOGGING_ILM_POLICY" "$LOGGING_API_CIDR" \
+  "$LOGGING_DATABASE_TAINT_KEY" "$LOGGING_DATABASE_TAINT_VALUE" "$LOGGING_DATABASE_TAINT_EFFECT" <<'PY'
 import glob
 import json
 import os
@@ -132,7 +137,14 @@ import sys
 
 import yaml
 
-directory, policy_name, api_cidr = sys.argv[1:4]
+directory, policy_name, api_cidr, db_key, db_value, db_effect = sys.argv[1:7]
+# Filebeat runs as root with hostPath mounts: it tolerates exactly these
+# taints, so every node gets a Pod (Issue #61) and a new dedicated node needs
+# a deliberate change here.
+filebeat_tolerations = [
+    {"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"},
+    {"key": db_key, "operator": "Equal", "value": db_value, "effect": db_effect},
+]
 errors = []
 docs = []
 for path in sorted(glob.glob(os.path.join(directory, "*.yaml"))):
@@ -172,12 +184,28 @@ for name, doc in docs:
                 for key in ("cpu", "memory"):
                     if key not in resources.get(section, {}):
                         errors.append(f"{name} {kind}/{container.get('name')}: no {section}.{key}")
+        # Only Filebeat belongs on the database node (Issue #61). A toleration
+        # without a key tolerates the database taint too.
+        if kind in ("Elasticsearch", "Kibana"):
+            for toleration in pod.get("tolerations") or []:
+                if toleration.get("key") == db_key or not toleration.get("key"):
+                    errors.append(f"{name} {kind}: toleration {toleration} lets it onto the "
+                                  f"{db_key}={db_value} node; only Filebeat may tolerate that taint")
     if kind == "Beat":
         config = doc["spec"].get("config", {})
         if config.get("setup.ilm.policy_name") != policy_name:
             errors.append(f"{name}: Filebeat setup.ilm.policy_name is not {policy_name}")
         if config.get("setup.ilm.overwrite") is not False:
             errors.append(f"{name}: Filebeat must not overwrite the ILM policy")
+        tolerations = pod_specs(doc)[0].get("tolerations") or []
+        if any(not t.get("key") for t in tolerations):
+            errors.append(f"{name}: Filebeat has a toleration without a key, which tolerates every taint")
+
+        def canonical(items):
+            return sorted(json.dumps(t, sort_keys=True) for t in items)
+
+        if canonical(tolerations) != canonical(filebeat_tolerations):
+            errors.append(f"{name}: Filebeat tolerations must be exactly {filebeat_tolerations}, got {tolerations}")
 
 if len(set(stack.values())) != 1:
     errors.append(f"Elastic Stack versions differ: {stack}")
@@ -205,7 +233,8 @@ if errors:
     print("\n".join("FAIL: " + e for e in errors), file=sys.stderr)
     sys.exit(1)
 print(f"Policy checks passed: stack {next(iter(stack.values()))}, digests, resources, ILM, "
-      f"Filebeat API egress to {api_cidr}.")
+      f"Filebeat API egress to {api_cidr}, Filebeat tolerates control-plane and "
+      f"{db_key}={db_value}:{db_effect} only; Elasticsearch and Kibana do not tolerate {db_key}.")
 PY
 
 printf '%s\n' 'manifests/40-logging validates.'

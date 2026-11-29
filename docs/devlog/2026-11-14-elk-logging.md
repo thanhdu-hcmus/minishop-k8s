@@ -2,7 +2,7 @@
 title: ECK-managed ELK logging stack
 requirement: Issue #59 — centralize logs with an ECK-managed ELK stack
 status: implemented
-last_updated: 2026-11-14
+last_updated: 2026-11-29
 date: 2026-11-14
 issue: "#59"
 pr: "not recorded"
@@ -209,12 +209,14 @@ with three Filebeat Pods. On kind-learn (four nodes) that is about 2.8-2.9
 GiB, against 11.9 GiB available in WSL before install (about 9 GiB left).
 Requests added: 1000m CPU (Elasticsearch 500m, Kibana 200m, Filebeat 4 x
 50m, operator 100m) and about 4.2Gi memory (Elasticsearch 2Gi, Kibana
-1.5Gi, Filebeat 4 x 128Mi, operator 150Mi); limits about 5.7Gi. The owner
-measures the real numbers on kind-learn after the deploy with `kubectl top`.
+1.5Gi, Filebeat 4 x 128Mi, operator 150Mi); limits about 5.7Gi. The real
+numbers on kind-learn are in
+[Deployed on kind-learn (2026-11-29)](#deployed-on-kind-learn-2026-11-29).
 
-## Not deployed; owner steps
-kind-learn is unchanged. With the owner's approval, after merge, from the
-repository root:
+## Owner deploy steps
+Written before the deploy, when kind-learn was unchanged. The owner ran
+steps 2-4 on 2026-11-29 from main `faffe39`; the results are in the next
+section. From the repository root:
 1. `free -m` in WSL; continue only with about 6 GiB available.
 2. `bash scripts/deploy-eck.sh` (cluster-wide CRDs, operator RBAC, webhook).
 3. `bash scripts/deploy-logging.sh` (namespace, policies, Elasticsearch,
@@ -227,6 +229,49 @@ repository root:
    create a `filebeat-*` data view.
 Rollback: `bash scripts/teardown-logging.sh --yes` (add `--remove-eck` to
 remove ECK). MiniShop is not touched either way.
+
+## Deployed on kind-learn (2026-11-29)
+The owner ran `deploy-eck.sh`, `deploy-logging.sh` and
+`validate-logging.sh` from main `faffe39`. The numbers below were measured
+read-only (`free -m`, each node's `vm.max_map_count`, `kubectl get`,
+`kubectl top`) by the orchestrating agent the same day.
+- **Before the deploy:** `free -m` available 11872 MiB;
+  `vm.max_map_count` 262144 on all 4 nodes; no ECK CRDs and no `logging`
+  namespace.
+- **About 19 minutes after the install:**
+  - `kubectl -n logging get elasticsearch,kibana,beat`: Elasticsearch
+    `logging` green, 1 node, 9.4.9, Ready; Kibana `logging` green; Beat
+    `filebeat` green, `AVAILABLE 3`, `EXPECTED 3`.
+  - 10 `k8s.elastic.co` CRDs; 0 restarts.
+  - `kubectl top pods -n logging` and `-n elastic-system`:
+
+    | Pod | CPU | Memory |
+    |---|---|---|
+    | `logging-es-default-0` | 43m | 1583Mi |
+    | `logging-kb` | 26m | 930Mi |
+    | Filebeat (3 Pods) | 5-8m each | 49Mi, 53Mi, 60Mi |
+    | `elastic-operator-0` | 6m | 42Mi |
+
+  - `kubectl top nodes`:
+
+    | Node | CPU | Memory |
+    |---|---|---|
+    | control-plane | 474m | 1513Mi |
+    | `learn-worker` | 269m | 2947Mi |
+    | `learn-worker2` | 264m | 2429Mi |
+    | `learn-worker3` | 104m | 549Mi |
+
+  - `free -m` available 9185 MiB (2687 MiB less than before; the Pods
+    above add up to 2717 MiB).
+- **`validate-logging.sh` passed:** `PASS: Elasticsearch green, Kibana
+  green, Filebeat green (3 nodes)`; the ILM 3d PASS; `test line searchable
+  after 12s`; the decoded PASS; index
+  `.ds-filebeat-9.4.9-2026.11.29-000001` managed by `minishop-logs`.
+- **MiniShop:** `validate-app.sh` passed and `minishop.local` returned 200.
+- **Gap found:** no Filebeat Pod on `learn-worker3`, which carries
+  `dedicated=database:NoSchedule`; the Beat and the validator still reported
+  green. Tracked in Issue #61 and its
+  [record](./2026-11-29-filebeat-database-toleration.md).
 
 ## Review fixes (one pass: 0 Blockers, 4 Should-fix, nits)
 Backup of the pre-review branch: `backup/59-pre-review` at `07059cf`. The
@@ -310,7 +355,9 @@ Windows git (`core.autocrlf=false`, LF checked with `git ls-files --eol`).
 - `test-logging.sh` uses a stand-in backend Pod, not the full chart.
 
 ## Follow-ups
-- Owner: approve and run the deploy steps; record `kubectl top` results.
+- Done 2026-11-29: deployed on kind-learn and measured; see
+  [Deployed on kind-learn (2026-11-29)](#deployed-on-kind-learn-2026-11-29).
+- Filebeat on the database-tainted `learn-worker3`: Issue #61.
 - Owner: accept ADR 0017; decide on the namespace-scoped ECK install.
 - Bump ECK to the current release after kind-learn moves to Kubernetes 1.31+.
 - Optionally run `validate-logging-manifests.sh` in CI.
