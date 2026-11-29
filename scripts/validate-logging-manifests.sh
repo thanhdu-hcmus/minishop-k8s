@@ -15,7 +15,9 @@
 #     ILM policy deletes after 3d, Filebeat links to that policy,
 #     Filebeat's API-server egress is TCP 6443 to LOGGING_API_CIDR only, and
 #     Filebeat's tolerations are exactly the control-plane taint and the
-#     database taint (key, Equal, value, effect), never a blanket Exists.
+#     database taint (key, Equal, value, effect), never a blanket Exists, and
+#     Elasticsearch and Kibana tolerate neither the database taint's key nor
+#     every taint, so they stay off the database node.
 #
 # Usage:
 #   bash scripts/validate-logging-manifests.sh
@@ -182,6 +184,13 @@ for name, doc in docs:
                 for key in ("cpu", "memory"):
                     if key not in resources.get(section, {}):
                         errors.append(f"{name} {kind}/{container.get('name')}: no {section}.{key}")
+        # Only Filebeat belongs on the database node (Issue #61). A toleration
+        # without a key tolerates the database taint too.
+        if kind in ("Elasticsearch", "Kibana"):
+            for toleration in pod.get("tolerations") or []:
+                if toleration.get("key") == db_key or not toleration.get("key"):
+                    errors.append(f"{name} {kind}: toleration {toleration} lets it onto the "
+                                  f"{db_key}={db_value} node; only Filebeat may tolerate that taint")
     if kind == "Beat":
         config = doc["spec"].get("config", {})
         if config.get("setup.ilm.policy_name") != policy_name:
@@ -225,7 +234,7 @@ if errors:
     sys.exit(1)
 print(f"Policy checks passed: stack {next(iter(stack.values()))}, digests, resources, ILM, "
       f"Filebeat API egress to {api_cidr}, Filebeat tolerates control-plane and "
-      f"{db_key}={db_value}:{db_effect} only.")
+      f"{db_key}={db_value}:{db_effect} only; Elasticsearch and Kibana do not tolerate {db_key}.")
 PY
 
 printf '%s\n' 'manifests/40-logging validates.'
