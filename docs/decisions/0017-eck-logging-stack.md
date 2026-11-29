@@ -202,6 +202,16 @@ it in a Pod that already holds every log it could read.
   a workload prints, including a credential or personal data written to a
   log by mistake, is copied into Elasticsearch; keep secrets out of logs, and
   a log-level change in any workload changes what is stored.
+- **Filebeat on the database node (2026-11-29, Issue #61).** Filebeat
+  now also tolerates `dedicated=database:NoSchedule` (exact `Equal` match,
+  no blanket `operator: Exists`), so it runs on kind-learn's `learn-worker3`,
+  which holds the CNPG PostgreSQL Pods and `redis-0`. Filebeat runs as root
+  with hostPath mounts, so this widens its footprint to the node holding the
+  database Pods. That is a deliberate trade for complete log collection; the
+  first kind-learn deploy had silently skipped that node.
+  `validate-logging.sh` now requires a Ready Filebeat Pod on every Ready
+  node. Details: the
+  [Filebeat toleration record](../devlog/2026-11-29-filebeat-database-toleration.md).
 - **Filebeat registry on nodes.** The hostPath registry survives
   `teardown-logging.sh`; a later deploy resumes from it instead of
   re-reading old files.
@@ -223,10 +233,12 @@ it in a Pod that already holds every log it could read.
   and teardown with MiniShop Pods untouched all passed; no output held the
   elastic password. Measured 2770 MiB and 212m CPU for the stack with three
   Filebeat Pods.
-- Not yet deployed to kind-learn. Details: the
+- Deployed to kind-learn on 2026-11-29 (Filebeat on 3 of 4 nodes until the
+  Issue #61 re-deploy). Details: the
   [ECK logging record](../devlog/2026-11-14-elk-logging.md).
 
 ## Related Docs
 - [ECK logging record](../devlog/2026-11-14-elk-logging.md)
+- [Filebeat toleration record](../devlog/2026-11-29-filebeat-database-toleration.md)
 - [ADR 0007](./0007-platform-observability.md)
 - [ADR 0016](./0016-data-tier-network-policy.md)
