@@ -385,6 +385,22 @@ Issue #59, [ADR 0017](./decisions/0017-eck-logging-stack.md); details in the
 [ECK logging record](./devlog/2026-11-14-elk-logging.md). Grafana stays the
 metrics stack ([ADR 0007](./decisions/0007-platform-observability.md)).
 
+- **Symptom:** one node's Pods have no logs in Kibana while
+  `kubectl -n logging get beat filebeat` shows `green` with `AVAILABLE` equal
+  to `EXPECTED` but fewer than the nodes in `kubectl get nodes`;
+  `validate-logging.sh` fails with `Filebeat runs on N of M Ready nodes` and
+  `missing: NODE (no Filebeat Pod)`. **Cause:** the node has a taint that
+  Filebeat does not tolerate, so the DaemonSet leaves the node out of its
+  desired count and the Beat's health stays green. On kind-learn,
+  `learn-worker3` carries `dedicated=database:NoSchedule` (Issue #61; Filebeat
+  tolerates it since then). **Fix:** read the taint with `kubectl describe
+  node NODE`, add an exact toleration (key, `operator: Equal`, value, effect)
+  to `manifests/40-logging/filebeat.yaml` and the same entry to the expected
+  list in `scripts/validate-logging-manifests.sh`, then re-run
+  `deploy-logging.sh` (owner approval) and `validate-logging.sh`. Do not use a
+  blanket `operator: Exists`: Filebeat runs as root with hostPath mounts.
+  `NODE (Filebeat Pod NAME not Ready)` instead means the Pod is there but
+  failing; read its events and logs.
 - **Symptom:** a quiet container's lines never appear in Elasticsearch;
   Filebeat logs `files need to be at least 1024 in size`. **Cause:**
   fingerprint file identity waits for 1024 bytes by default. **Fix:**

@@ -486,6 +486,19 @@ size; the ILM delete phase is the bound.
 **Validate** at any time with `bash scripts/validate-logging.sh`
 (`--timeout SECONDS`, default 180, for the test line).
 
+**Filebeat runs on every node.** It tolerates the control-plane taint and,
+since Issue #61, `dedicated=database:NoSchedule` on `learn-worker3`, so the
+CNPG and Redis Pods' logs are collected too. Both tolerations are exact
+matches, not a blanket `operator: Exists`. `validate-logging.sh` fails unless
+every Ready node has a Ready Filebeat Pod. On kind-learn its first PASS line
+ends `Filebeat green (4/4 nodes)`; on failure it names each node without
+one. The Beat's own `green` health is not enough: it counts only the nodes
+whose taints Filebeat tolerates. If you taint a node, add a matching
+toleration (see [troubleshooting](./troubleshooting.md)) or validation fails.
+Until the owner re-runs `deploy-logging.sh` with this change, kind-learn runs
+Filebeat on 3 of 4 nodes and `validate-logging.sh` fails naming
+`learn-worker3`.
+
 **Memory budget.** Measured on the throwaway cluster (run 7): Elasticsearch
 1608 MiB, Kibana 946 MiB, Filebeat 49-76 MiB per Pod, operator 37 MiB.
 Requests add about 1000m CPU and 4.2Gi memory; limits add about 5.7Gi. Real
