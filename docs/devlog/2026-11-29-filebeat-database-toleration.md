@@ -59,9 +59,13 @@ has no Filebeat Pod. The PR changes nothing in kind-learn; re-running
   Filebeat Pod on every Ready node. It waits up to 60 s and also requires the
   Beat's `availableNodes` to reach that count. The PASS line shows
   `Filebeat green (N/N nodes)`. On failure it names each node as
-  `NODE (no Filebeat Pod)` or `NODE (Filebeat Pod NAME not Ready)`. NotReady
-  nodes are skipped with a note. A node that Filebeat should skip on purpose
-  would need a change to the validator; kind-learn has none.
+  `NODE (no Filebeat Pod)` or `NODE (Filebeat Pod NAME not Ready)`. The
+  validator checks the Beat's health first and the node coverage after it,
+  so a NotReady node normally fails the Beat health check (its Filebeat Pod
+  is no longer available) before the coverage loop runs. Only if the Beat
+  is still green does the coverage loop skip the NotReady node with a note.
+  A node that Filebeat should skip on purpose would need a change to the
+  validator; kind-learn has none.
 - **Offline guard.** `validate-logging-manifests.sh` requires Filebeat's
   tolerations to be exactly the control-plane toleration and
   `dedicated=database:NoSchedule` (Equal), and rejects a toleration without a
@@ -83,9 +87,10 @@ has no Filebeat Pod. The PR changes nothing in kind-learn; re-running
   symptom, which the old validator reported as green.
 - The same check with a stubbed `kubectl`, 8 cases, all as expected: all
   covered (`4/4 nodes`, exit 0); tainted node without a Pod; Pod not Ready;
-  Pod not yet scheduled; NotReady node skipped (`3/3`, exit 0, note); Beat
-  `availableNodes` lagging behind the Pods (exit 1); no Ready node (exit 1);
-  an old not-Ready Pod next to a new Ready one on the same node (exit 0).
+  Pod not yet scheduled; NotReady node skipped by the coverage loop (`3/3`,
+  exit 0, note); Beat `availableNodes` lagging behind the Pods (exit 1); no
+  Ready node (exit 1); an old not-Ready Pod next to a new Ready one on the
+  same node (exit 0).
 - Each commit: ShellCheck v0.10.0 (`koalaman/shellcheck:v0.10.0`) clean on
   the eight logging scripts, `bash -n` on all 34 scripts, yamllint 1.35.1
   `--strict` with the repo config on `manifests/40-logging` and `.github`,
@@ -119,6 +124,35 @@ has no Filebeat Pod. The PR changes nothing in kind-learn; re-running
     limit), Elasticsearch 1624 MiB, Kibana 837 MiB, operator 55 MiB, total
     2873 MiB and 130m CPU.
 
+## Review fixes (one pass: 0 Blockers, 3 Should-fix, 6 Nits)
+- **S1:** the #59 record gained
+  [Deployed on kind-learn (2026-11-29)](./2026-11-14-elk-logging.md#deployed-on-kind-learn-2026-11-29)
+  with the measured numbers; the operator guide and `docs/README.md` link
+  to it. The guide's "11.6 to 9.2 GiB" was wrong for 9185 MiB (8.97 GiB);
+  it now gives MiB.
+- **S2:** ADR 0017's Issue #61 note now names the data exposure (PostgreSQL
+  and Redis server logs readable in Kibana for about 4 days) and the
+  `pg_set_password` session settings that keep `ALTER ROLE ... PASSWORD`
+  out of the log.
+- **N1:** the NotReady wording above (the Beat health check runs first).
+- **N2:** `test-logging.sh` now fails unless the Beat reports 2 of 2 with
+  the database worker blocked, instead of only printing it. Checked with a
+  stubbed `logging_resource_field`: 2/2 passes; 3/3, 2/3 and an empty
+  `expectedNodes` fail. The full throwaway test was not re-run: its last
+  run printed `Beat green (2 of 2 expected nodes)`, which this assertion
+  accepts.
+- **N3:** the backfill burst in Follow-ups.
+- **N4:** `validate-logging-manifests.sh` fails if Elasticsearch or Kibana
+  tolerates the `dedicated` key or every taint (a toleration without a
+  key). Seeded on scratch copies: an Elasticsearch `dedicated=database`
+  toleration and a Kibana `- operator: Exists` each fail with one `FAIL:`
+  line; the unchanged copy passes.
+- **N6:** re-wrapped the operator guide's memory paragraph.
+- Skipped: N5 (missing `Refs #61` in the bodies of `81380d3` and
+  `d4ffd49`), because fixing it rewrites history. The `d4ffd49` header says
+  "record kind-learn deploy": that commit records the existing deploy in the
+  docs and deploys nothing.
+
 ## Decisions
 - No new ADR: this applies ADR 0017's Filebeat design to one more node. A dated
   Issue #61 note in [ADR 0017](../decisions/0017-eck-logging-stack.md)
@@ -144,6 +178,9 @@ has no Filebeat Pod. The PR changes nothing in kind-learn; re-running
 - Owner: approve and run `bash scripts/deploy-logging.sh`, then
   `bash scripts/validate-logging.sh` and expect `Filebeat green (4/4
   nodes)`; check `kubectl --context kind-learn -n logging get pods -o wide`
-  shows a Filebeat Pod on `learn-worker3`.
+  shows a Filebeat Pod on `learn-worker3`. Expect a one-time burst: that
+  node has no Filebeat registry yet and `filebeat.yaml` sets no
+  `ignore_older`, so the first Pod there backfills every container log the
+  kubelet still keeps on the node, including older CNPG and Redis logs.
 - Optionally declare the database taint and labels in
   `cluster/kind-config.yaml` (a cluster change; separate Issue).
